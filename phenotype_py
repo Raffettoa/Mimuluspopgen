@@ -86,110 +86,92 @@ plt.suptitle("PCA of Mimulus floral traits by region", fontsize=14)
 plt.tight_layout()
 plt.show()
 
-#Phenotype boxplots--------------------------------------------------------------------------------------------------------------------------
+#Phenotype boxplots
+
 import pandas as pd
-import matplotlib.pyplot as plt
-import matplotlib.patches as mpatches
 import numpy as np
-from scipy import stats
+import matplotlib.pyplot as plt
+import statsmodels.formula.api as smf
 
 # ── Load your data ──────────────────────────────────────────────────────────
-df = pd.read_csv('output.csv') 
+# One row per flower; several flowers (replicates) were measured on each plant (ID)
+df = pd.read_csv("output.csv")
 
 # ── Settings ─────────────────────────────────────────────────────────────────
-traits = ['upp_stamen_len', 'low_stamen_len', 'style_len',
-          'upper_calyx_len', 'lower_calyx_len', 'flower_len',
-          'flower_wid', 'peduncle_len']
+traits = ["flower_wid", "flower_len", "upp_stamen_len", "style_len"]
 
 labels = {
-    'upp_stamen_len':   'Upper stamen length (mm)',
-    'low_stamen_len':   'Lower stamen length (mm)',
-    'style_len':        'Style length (mm)',
-    'upper_calyx_len':  'Upper calyx length (mm)',
-    'lower_calyx_len':  'Lower calyx length (mm)',
-    'flower_len':       'Flower length (mm)',
-    'flower_wid':       'Flower width (mm)',
-    'peduncle_len':     'Peduncle length (mm)',
+    "flower_wid":     "Flower width (mm)",
+    "flower_len":     "Flower length (mm)",
+    "upp_stamen_len": "Upper stamen length (mm)",
+    "style_len":      "Style length (mm)",
 }
 
-species_order = ['cupreus', 'luteus']
-colors = {"cupreus": "#003366", "luteus": "#E63946"}
+species_order = ["cupreus", "luteus"]
+colors = {"cupreus": "#003366", "luteus": "#FF8C69"}  # dark blue, cream orange
 
 def format_pval(p):
-    if p < 0.001:   return 'p < 0.001 ***'
-    elif p < 0.01:  return f'p = {p:.3f} **'
-    elif p < 0.05:  return f'p = {p:.3f} *'
-    else:           return f'p = {p:.3f} ns'
+    if p < 0.001:   return "p < 0.001 ***"
+    elif p < 0.01:  return f"p = {p:.3f} **"
+    elif p < 0.05:  return f"p = {p:.3f} *"
+    else:           return f"p = {p:.3f} ns"
 
 rng = np.random.default_rng(0)
 
+# One point per plant: the average of its flowers
+plant_means = df.groupby(["species", "ID"])[traits].mean().reset_index()
+n_plants = plant_means["species"].value_counts()
+
 # ── Plot ──────────────────────────────────────────────────────────────────────
-fig, axes = plt.subplots(2, 4, figsize=(14, 7))
-axes = axes.flatten()
+fig, axes = plt.subplots(1, 4, figsize=(7.2, 2.6))
 
 for ax, trait in zip(axes, traits):
-    groups = [df.loc[df['species'] == sp, trait].dropna().values
-              for sp in species_order]
 
-    # Boxplot
-    bp = ax.boxplot(
-        groups,
-        positions=[1, 2],
-        widths=0.3,
-        patch_artist=True,
-        medianprops=dict(color='black', linewidth=2),
-        whiskerprops=dict(linewidth=1.2),
-        capprops=dict(linewidth=1.2),
-        flierprops=dict(marker=''),
-    )
-    for patch, sp in zip(bp['boxes'], species_order):
-        patch.set_facecolor('none')
-        patch.set_edgecolor(colors[sp])
-        patch.set_linewidth(2)
-    for whisker, color in zip(bp['whiskers'],
-                               [colors['cupreus'], colors['cupreus'],
-                                colors['luteus'],  colors['luteus']]):
-        whisker.set_color(color)
-    for cap, color in zip(bp['caps'],
-                           [colors['cupreus'], colors['cupreus'],
-                            colors['luteus'],  colors['luteus']]):
-        cap.set_color(color)
+    # Mixed model: each species gets its own mean ("0 + species"),
+    # and plant ID is a random effect, so flowers from one plant
+    # are not treated as independent plants
+    model = smf.mixedlm(f"{trait} ~ 0 + species", df, groups=df["ID"]).fit()
+    means = model.params
+    ci = model.conf_int()   # 95% confidence intervals
 
-    # Jittered points
-    for xi, (sp, vals) in enumerate(zip(species_order, groups), start=1):
+    # Test the difference: luteus mean minus cupreus mean
+    p_val = float(np.squeeze(model.t_test(np.array([[-1, 1]])).pvalue))
+    print(f"{trait}: cupreus = {means['species[cupreus]']:.2f}, "
+          f"luteus = {means['species[luteus]']:.2f}, p = {p_val:.2g}")
+
+    for x, sp in enumerate(species_order, start=1):
+        # Plant means as jittered points
+        vals = plant_means.loc[plant_means["species"] == sp, trait]
         jitter = rng.uniform(-0.1, 0.1, size=len(vals))
-        ax.scatter(xi + jitter, vals,
-                   color=colors[sp], alpha=0.3, s=18, zorder=3)
+        ax.scatter(x + jitter, vals, color=colors[sp],
+                   alpha=0.5, s=14, linewidth=0, zorder=1)
 
-    # Welch's t-test + bracket
-    _, p_val = stats.ttest_ind(groups[0], groups[1], equal_var=False)
-    y_max  = max(np.concatenate(groups)) * 1.05
+        # Model mean with 95% CI, drawn in front of the points
+        # (black outline and bars so it stands out from the points)
+        name = f"species[{sp}]"
+        low, high = ci.loc[name, 0], ci.loc[name, 1]
+        ax.errorbar(x, means[name],
+                    yerr=[[means[name] - low], [high - means[name]]],
+                    fmt="o", markersize=6, markerfacecolor=colors[sp],
+                    markeredgecolor="black", ecolor="black",
+                    elinewidth=1.5, capsize=4, zorder=3)
+
+    # Bracket with the mixed-model p-value
+    y_max = max(plant_means[trait].max(), ci[1].max()) * 1.05
     y_line = y_max * 1.03
-    ax.plot([1, 1, 2, 2], [y_max, y_line, y_line, y_max],
-            lw=1.2, color='black')
+    ax.plot([1, 1, 2, 2], [y_max, y_line, y_line, y_max], lw=1, color="black")
     ax.text(1.5, y_line * 1.005, format_pval(p_val),
-            ha='center', va='bottom', fontsize=7.5)
+            ha="center", va="bottom", fontsize=7)
 
-    # Labels and formatting  ← these 7 lines are INSIDE the loop
+    # Labels and formatting ($\it{...}$ makes the species name italic)
     ax.set_xticks([1, 2])
-    ax.set_xticklabels(['cupreus', 'luteus'], fontsize=9)
-    for tick in ax.get_xticklabels():
-        tick.set_fontstyle('italic')
-    ax.set_ylabel(labels[trait], fontsize=8.5)
-    ax.set_xlabel('', fontsize=9)
-    ax.spines[['top', 'right']].set_visible(False)
+    ax.set_xticklabels([f"$\\it{{{sp}}}$\n{n_plants[sp]} plants"
+                        for sp in species_order], fontsize=7)
+    ax.tick_params(axis="y", labelsize=7)
+    ax.set_ylabel(labels[trait], fontsize=8)
+    ax.spines[["top", "right"]].set_visible(False)
     ax.set_xlim(0.5, 2.5)
 
-# ── Everything below is OUTSIDE the loop ─────────────────────────────────────
-handles = [mpatches.Patch(facecolor='none', edgecolor=colors[sp],
-                           linewidth=2, label=f'M. {sp}')
-           for sp in species_order]
-fig.legend(handles=handles, loc='lower center', ncol=2,
-           frameon=False, fontsize=9, bbox_to_anchor=(0.5, -0.01),
-           prop={'style': 'italic', 'size': 9})
-
-fig.suptitle('Floral trait comparison',
-             fontsize=12, y=1.01)
-plt.tight_layout(rect=[0, 0.04, 1, 0.97])
-plt.savefig('boxplots_pheno.pdf', format='pdf', bbox_inches='tight')
+plt.tight_layout()
+plt.savefig("phenotype_mixed_model.pdf", bbox_inches="tight")
 plt.show()
